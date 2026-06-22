@@ -1,0 +1,42 @@
+{
+  "sheets": [
+    {
+      "name": "Posts",
+      "description": "Все сгенерированные посты (черновики, одобренные, отклонённые)",
+      "columns": [
+        "timestamp",
+        "taskId",
+        "username",
+        "userId",
+        "chatId",
+        "topic",
+        "niche",
+        "audience",
+        "tone",
+        "goal",
+        "postText",
+        "imagePrompt",
+        "langflowPrompt",
+        "status",
+        "approvedAt"
+      ],
+      "statuses": ["generating", "draft", "approved", "rejected", "new_variant"]
+    },
+    {
+      "name": "ContentPlan",
+      "description": "Одобренные посты, готовые к публикации",
+      "columns": [
+        "taskId",
+        "topic",
+        "postText",
+        "imagePrompt",
+        "approvedAt",
+        "status",
+        "username",
+        "niche",
+        "tone"
+      ],
+      "statuses": ["ready_to_publish", "published", "scheduled"]
+    }
+  ]
+}

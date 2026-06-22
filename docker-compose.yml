@@ -1,0 +1,93 @@
+networks:
+  pipeline-net:
+    driver: bridge
+
+volumes:
+  n8n_data:
+  langflow_data:
+  langflow_cache:
+
+services:
+
+  # ─── Langflow ───────────────────────────────────────────────────────────────
+  # Доступен внутри сети как http://langflow:7860
+  # НЕ открыт наружу — только n8n обращается к нему внутри сети
+  langflow:
+    image: langflowai/langflow:latest
+    container_name: langflow
+    user: root                       # нужен root для записи в /var/lib/langflow
+    restart: unless-stopped
+    networks:
+      - pipeline-net
+    expose:
+      - "7860"
+    environment:
+      - LANGFLOW_CONFIG_DIR=/var/lib/langflow
+      - LANGFLOW_DATABASE_URL=sqlite:////var/lib/langflow/langflow.db
+      - LANGFLOW_HOST=0.0.0.0
+      - LANGFLOW_PORT=7860
+      - LANGFLOW_LOG_LEVEL=warning
+      - LANGFLOW_SUPERUSER=${LANGFLOW_SUPERUSER:-admin}
+      - LANGFLOW_SUPERUSER_PASSWORD=${LANGFLOW_SUPERUSER_PASSWORD}
+      - LANGFLOW_AUTO_LOGIN=false
+    volumes:
+      - langflow_data:/var/lib/langflow
+      - langflow_cache:/root/.cache
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:7860/health || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 120s
+
+  # ─── n8n ────────────────────────────────────────────────────────────────────
+  # Доступен снаружи через nginx на 443/80
+  # Внутри обращается к Langflow по имени сервиса: http://langflow:7860
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: n8n
+    restart: unless-stopped
+    networks:
+      - pipeline-net
+    expose:
+      - "5678"
+    environment:
+      - N8N_HOST=${N8N_HOST}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=https
+      - WEBHOOK_URL=https://${N8N_HOST}
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_BASIC_AUTH_USER=${N8N_BASIC_AUTH_USER:-admin}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_BASIC_AUTH_PASSWORD}
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+      - GENERIC_TIMEZONE=Europe/Moscow
+      - TZ=Europe/Moscow
+      - N8N_LOG_LEVEL=warn
+      # n8n Variables ($vars) требуют Enterprise-лицензию — используем $env вместо них.
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      - LANGFLOW_FLOW_URL=${LANGFLOW_FLOW_URL}
+      - LANGFLOW_API_KEY=${LANGFLOW_API_KEY}
+      - GOOGLE_SHEET_ID=${GOOGLE_SHEET_ID}
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      langflow:
+        condition: service_healthy
+
+  # ─── Nginx ──────────────────────────────────────────────────────────────────
+  # Reverse proxy + SSL терминация
+  # Langflow НЕ проксируется наружу (только n8n)
+  nginx:
+    image: nginx:alpine
+    container_name: nginx
+    restart: unless-stopped
+    networks:
+      - pipeline-net
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - n8n

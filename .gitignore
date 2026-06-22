@@ -1,0 +1,21 @@
+# Секреты / окружение
+.env
+.env.local
+.env.*.local
+
+# SSL-сертификаты
+nginx/ssl/*
+!nginx/ssl/.gitkeep
+
+# Claude Code / IDE
+.claude/
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Временные файлы тестирования
+*.tmp.json
+test_*.json

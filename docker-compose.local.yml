@@ -1,0 +1,72 @@
+networks:
+  pipeline-net:
+    driver: bridge
+
+volumes:
+  n8n_data_local:
+  langflow_data_local:
+  langflow_cache_local:
+
+services:
+
+  # ─── Langflow ───────────────────────────────────────────────────────────────
+  # UI: http://localhost:7860
+  # n8n обращается к нему внутри Docker-сети: http://langflow:7860
+  langflow:
+    image: langflowai/langflow:latest
+    container_name: langflow_local
+    user: root                       # нужен root для записи в /var/lib/langflow
+    restart: unless-stopped
+    networks:
+      - pipeline-net
+    ports:
+      - "7860:7860"
+    environment:
+      - LANGFLOW_CONFIG_DIR=/var/lib/langflow
+      - LANGFLOW_DATABASE_URL=sqlite:////var/lib/langflow/langflow.db
+      - LANGFLOW_HOST=0.0.0.0
+      - LANGFLOW_PORT=7860
+      - LANGFLOW_LOG_LEVEL=info
+      - LANGFLOW_SUPERUSER=${LANGFLOW_SUPERUSER:-admin}
+      - LANGFLOW_SUPERUSER_PASSWORD=${LANGFLOW_SUPERUSER_PASSWORD:-admin123}
+      - LANGFLOW_AUTO_LOGIN=false
+    volumes:
+      - langflow_data_local:/var/lib/langflow
+      - langflow_cache_local:/root/.cache
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:7860/health || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 120s   # Langflow стартует ~1-2 минуты при первом запуске
+
+  # ─── n8n ────────────────────────────────────────────────────────────────────
+  # UI: http://localhost:5678 (создать аккаунт при первом входе)
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: n8n_local
+    restart: unless-stopped
+    networks:
+      - pipeline-net
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_HOST=localhost
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://localhost:5678
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:-local-dev-key-not-for-prod-padding}
+      - GENERIC_TIMEZONE=Europe/Moscow
+      - TZ=Europe/Moscow
+      - N8N_LOG_LEVEL=info
+      # n8n Variables ($vars) требуют Enterprise-лицензию — используем $env вместо них,
+      # для чего нужно явно разрешить доступ к переменным окружения из нод.
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      - LANGFLOW_FLOW_URL=${LANGFLOW_FLOW_URL}
+      - LANGFLOW_API_KEY=${LANGFLOW_API_KEY}
+      - GOOGLE_SHEET_ID=${GOOGLE_SHEET_ID}
+    volumes:
+      - n8n_data_local:/home/node/.n8n
+    depends_on:
+      langflow:
+        condition: service_healthy

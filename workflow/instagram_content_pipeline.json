@@ -1,0 +1,1118 @@
+{
+  "name": "Instagram Content Pipeline",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1.0.0",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "replace-with-your-instance-id"
+  },
+  "id": "instagram-pipeline-v1",
+  "tags": [],
+  "nodes": [
+    {
+      "id": "node_01_tg_trigger",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        180,
+        300
+      ],
+      "webhookId": "ig-pipeline-tg-webhook",
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "cred_telegram_bot",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "id": "node_01b_webhook_trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        460
+      ],
+      "webhookId": "ig-pipeline-submit-post",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "submit-post",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "node_02_normalize",
+      "name": "Normalize Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const uuidv4 = () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {\n  const r = Math.random() * 16 | 0;\n  const v = c === 'x' ? r : (r & 0x3 | 0x8);\n  return v.toString(16);\n});\nconst raw = $input.first().json;\n\n// Supports both Telegram Trigger payload and generic Webhook payload:\n// Webhook body shape: { text, chatId, username }\nconst msg = raw.body || raw;\nconst text = (msg.message?.text || msg.text || '').trim();\nconst chatId = String(msg.message?.chat?.id || msg.chatId || msg.chat?.id || '');\nconst userId = String(msg.message?.from?.id || msg.userId || msg.from?.id || '');\nconst username = msg.message?.from?.username || msg.username || msg.from?.username || 'unknown';\n\n// Defaults\nlet topic = 'Искусственный интеллект в бизнесе';\nlet niche = 'Технологии';\nlet audience = 'Предприниматели, маркетологи, создатели контента';\nlet tone = 'Экспертный и вдохновляющий';\nlet goal = 'Повышение вовлечённости и охвата';\n\n// Parse: /post тема | ниша | аудитория | тональность | цель\nconst rawText = text.startsWith('/post')\n  ? text.replace(/^\\/post\\s*/, '').trim()\n  : text;\n\nif (rawText.includes('|')) {\n  const parts = rawText.split('|').map(s => s.trim());\n  if (parts[0]) topic = parts[0];\n  if (parts[1]) niche = parts[1];\n  if (parts[2]) audience = parts[2];\n  if (parts[3]) tone = parts[3];\n  if (parts[4]) goal = parts[4];\n} else if (rawText.length > 0) {\n  topic = rawText;\n}\n\nconst taskId = uuidv4();\n\nconst langflowPrompt = `Создай пост для Instagram на тему: '${topic}'\n\nНиша: ${niche}\nЦелевая аудитория: ${audience}\nТональность: ${tone}\nЦель публикации: ${goal}\n\nФормат ответа (строго соблюдай структуру):\n\n📝 ТЕКСТ ПОСТА:\n[Готовый текст Instagram-поста с эмодзи и хэштегами, 150-300 слов]\n\n🎨 ПРОМПТ ДЛЯ ИЗОБРАЖЕНИЯ:\n[Детальный промпт на английском для генерации изображения в Midjourney или DALL-E, 50-100 слов]`;\n\nreturn [{\n  json: {\n    taskId,\n    chatId,\n    userId,\n    username,\n    topic,\n    niche,\n    audience,\n    tone,\n    goal,\n    langflowPrompt,\n    timestamp: new Date().toISOString(),\n    status: 'generating'\n  }\n}];"
+      }
+    },
+    {
+      "id": "node_03_langflow",
+      "name": "Call Langflow API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        620,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LANGFLOW_FLOW_URL }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.LANGFLOW_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ output_type: 'chat', input_type: 'chat', input_value: $json.langflowPrompt, session_id: $json.taskId }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      }
+    },
+    {
+      "id": "node_04_parse",
+      "name": "Parse Langflow Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        840,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst input = $('Normalize Input').first().json;\n\nlet fullText = '';\n\ntry {\n  const out = response?.outputs?.[0]?.outputs?.[0];\n  fullText = out?.results?.message?.text\n    || out?.messages?.[0]?.message\n    || out?.outputs?.message?.message?.text\n    || '';\n} catch (e) {\n  fullText = JSON.stringify(response);\n}\n\nif (!fullText) fullText = JSON.stringify(response);\n\nconst stripHeading = (s) => s.replace(/^#{1,4}\\s+.+\\n+/, '').replace(/^-{3,}\\s*\\n+/, '').replace(/^[\"'\\s]+|[\"'\\s]+$/g, '').trim();\n\nlet postText = fullText;\nlet imagePrompt = '';\n\n// Primary heuristic: LLM output is free-form, but the post text always ends\n// with a line of hashtags — everything after that paragraph is the image prompt\nconst paragraphs = fullText.split(/\\n\\s*\\n/).map(p => p.trim()).filter(Boolean);\nlet hashtagIdx = -1;\nparagraphs.forEach((p, i) => {\n  if (/(#[^\\s#]+\\s*){3,}/.test(p) && p.length < 300) hashtagIdx = i;\n});\n\nif (hashtagIdx >= 0 && hashtagIdx < paragraphs.length - 1) {\n  postText = stripHeading(paragraphs.slice(0, hashtagIdx + 1).join('\\n\\n'));\n  imagePrompt = stripHeading(paragraphs.slice(hashtagIdx + 1).join('\\n\\n'));\n} else {\n  // Fallback 1: markdown horizontal rule (---) between sections\n  const sections = fullText.split(/\\n\\s*-{3,}\\s*\\n/);\n  if (sections.length >= 2) {\n    postText = stripHeading(sections[0]);\n    imagePrompt = stripHeading(sections[1]);\n  } else {\n    // Fallback 2: legacy emoji-tagged format\n    const postMatch = fullText.match(/📝\\s*ТЕКСТ ПОСТА[\\s:]*\\n([\\s\\S]+?)(?=🎨|$)/i);\n    const imageMatch = fullText.match(/🎨\\s*ПРОМПТ ДЛЯ ИЗОБРАЖЕНИЯ[\\s:]*\\n([\\s\\S]+?)$/i);\n    if (postMatch) postText = postMatch[1].trim();\n    if (imageMatch) imagePrompt = imageMatch[1].trim();\n\n    if (!postMatch) {\n      // Fallback 3: keyword combo \"промпт ... изображ\"\n      const imgIdx = fullText.search(/промпт[^\\n]{0,40}изображ/i);\n      if (imgIdx > 0) {\n        postText = stripHeading(fullText.substring(0, imgIdx));\n        imagePrompt = stripHeading(fullText.substring(imgIdx));\n      }\n    }\n  }\n}\n\nreturn [{\n  json: {\n    ...input,\n    postText,\n    imagePrompt,\n    fullResponse: fullText,\n    status: 'draft'\n  }\n}];"
+      }
+    },
+    {
+      "id": "node_05_sheets_save",
+      "name": "Save to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1060,
+        300
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Posts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json.timestamp }}",
+            "taskId": "={{ $json.taskId }}",
+            "username": "={{ $json.username }}",
+            "userId": "={{ $json.userId }}",
+            "chatId": "={{ $json.chatId }}",
+            "topic": "={{ $json.topic }}",
+            "niche": "={{ $json.niche }}",
+            "audience": "={{ $json.audience }}",
+            "tone": "={{ $json.tone }}",
+            "goal": "={{ $json.goal }}",
+            "postText": "={{ $json.postText }}",
+            "imagePrompt": "={{ $json.imagePrompt }}",
+            "langflowPrompt": "={{ $json.langflowPrompt }}",
+            "status": "draft"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "taskId",
+              "displayName": "taskId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "username",
+              "displayName": "username",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "userId",
+              "displayName": "userId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "chatId",
+              "displayName": "chatId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "topic",
+              "displayName": "topic",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "niche",
+              "displayName": "niche",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "audience",
+              "displayName": "audience",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "tone",
+              "displayName": "tone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "goal",
+              "displayName": "goal",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "postText",
+              "displayName": "postText",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "imagePrompt",
+              "displayName": "imagePrompt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "langflowPrompt",
+              "displayName": "langflowPrompt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "cred_google_sheets",
+          "name": "Google Sheets OAuth2"
+        }
+      }
+    },
+    {
+      "id": "node_06_build_urls",
+      "name": "Build Approval URLs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\n\n// $execution.resumeUrl is the n8n webhook URL that resumes this paused execution\nlet baseUrl;\ntry {\n  baseUrl = $execution.resumeUrl;\n} catch(e) {\n  // Fallback if resumeUrl unavailable — replace N8N_WEBHOOK_URL in .env\n  const n8nUrl = $env.N8N_WEBHOOK_URL || 'http://localhost:5678';\n  baseUrl = `${n8nUrl}/webhook-waiting/${$execution.id}`;\n}\n\nconst sep = baseUrl.includes('?') ? '&' : '?';\nconst approve = `${baseUrl}${sep}action=approve&taskId=${input.taskId}`;\nconst reject = `${baseUrl}${sep}action=reject&taskId=${input.taskId}`;\nconst newVariant = `${baseUrl}${sep}action=new_variant&taskId=${input.taskId}`;\nconst rework = `${baseUrl}${sep}action=rework&taskId=${input.taskId}`;\n\nconst preview = [\n  '<b>📋 Черновик поста готов!</b>',\n  '',\n  `<b>📌 Тема:</b> ${input.topic}`,\n  `<b>🏷 Ниша:</b> ${input.niche}`,\n  `<b>🎯 Аудитория:</b> ${input.audience}`,\n  `<b>🗣 Тональность:</b> ${input.tone}`,\n  '',\n  '━━━━━━━━━━━━━━━━━━',\n  '<b>📝 Текст поста:</b>',\n  '',\n  input.postText,\n  '',\n  '━━━━━━━━━━━━━━━━━━',\n  `<b>🎨 Промпт для изображения:</b>`,\n  `<i>${input.imagePrompt || 'Не сгенерирован'}</i>`,\n  '',\n  '━━━━━━━━━━━━━━━━━━',\n  '<b>Выберите действие:</b>',\n  '',\n  `✅ <a href=\"${approve}\">Одобрить и добавить в план</a>`,\n  `🔁 <a href=\"${newVariant}\">Новый вариант</a>`,\n  `✏️ <a href=\"${rework}\">Изменить тональность</a>`,\n  `❌ <a href=\"${reject}\">Отклонить</a>`\n].join('\\n');\n\nreturn [{\n  json: {\n    ...input,\n    approveUrl: approve,\n    rejectUrl: reject,\n    newVariantUrl: newVariant,\n    reworkUrl: rework,\n    previewMessage: preview\n  }\n}];"
+      }
+    },
+    {
+      "id": "node_07_send_preview",
+      "name": "Send Preview to Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1500,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.previewMessage }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "disable_web_page_preview": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "cred_telegram_bot",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "id": "node_08_wait",
+      "name": "Wait for Approval",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1720,
+        300
+      ],
+      "webhookId": "ig-approval-resume",
+      "parameters": {
+        "resume": "webhook",
+        "options": {}
+      }
+    },
+    {
+      "id": "node_09_merge",
+      "name": "Merge Resume Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1940,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// After Wait node resumes, $input.first().json contains the webhook call data\n// Original execution data is still accessible via node references\nconst webhookData = $input.first().json;\nconst action = webhookData.query?.action || webhookData.body?.action || 'unknown';\nconst callbackTaskId = webhookData.query?.taskId || webhookData.body?.taskId || '';\n\n// Restore original post data from earlier node in this execution\nlet originalData = {};\ntry {\n  originalData = $('Parse Langflow Response').first().json;\n} catch(e) {\n  try {\n    originalData = $('Normalize Input').first().json;\n  } catch(e2) {\n    originalData = {};\n  }\n}\n\nreturn [{\n  json: {\n    ...originalData,\n    action,\n    callbackTaskId,\n    resumedAt: new Date().toISOString()\n  }\n}];"
+      }
+    },
+    {
+      "id": "node_10_switch",
+      "name": "Route by Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        300
+      ],
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{ $json.action }}",
+        "rules": {
+          "rules": [
+            {
+              "value2": "approve",
+              "output": 0
+            },
+            {
+              "value2": "reject",
+              "output": 1
+            },
+            {
+              "value2": "new_variant",
+              "output": 2
+            },
+            {
+              "value2": "rework",
+              "output": 3
+            }
+          ]
+        },
+        "fallbackOutput": 1
+      }
+    },
+    {
+      "id": "node_11_approve_sheets",
+      "name": "Update Status: Approved",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2380,
+        60
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Posts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "taskId": "={{ $json.taskId }}",
+            "status": "approved",
+            "approvedAt": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [
+            "taskId"
+          ],
+          "schema": [
+            {
+              "id": "taskId",
+              "displayName": "taskId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "approvedAt",
+              "displayName": "approvedAt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "cred_google_sheets",
+          "name": "Google Sheets OAuth2"
+        }
+      }
+    },
+    {
+      "id": "node_12_notify_approved",
+      "name": "Notify: Post Approved",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2600,
+        60
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ `✅ <b>Пост одобрен и добавлен в контент-план!</b>\\n\\n<b>📌 Тема:</b> ${$json.topic}\\n<b>🆔 Task ID:</b> <code>${$json.taskId}</code>\\n\\nПост сохранён на вкладке ContentPlan в Google Sheets.` }}",
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "cred_telegram_bot",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "id": "node_13_content_plan",
+      "name": "Add to Content Plan",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2820,
+        60
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "ContentPlan",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "taskId": "={{ $json.taskId }}",
+            "topic": "={{ $json.topic }}",
+            "postText": "={{ $json.postText }}",
+            "imagePrompt": "={{ $json.imagePrompt }}",
+            "approvedAt": "={{ $json.approvedAt || new Date().toISOString() }}",
+            "status": "ready_to_publish",
+            "username": "={{ $json.username }}",
+            "niche": "={{ $json.niche }}",
+            "tone": "={{ $json.tone }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "taskId",
+              "displayName": "taskId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "topic",
+              "displayName": "topic",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "postText",
+              "displayName": "postText",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "imagePrompt",
+              "displayName": "imagePrompt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "approvedAt",
+              "displayName": "approvedAt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "username",
+              "displayName": "username",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "niche",
+              "displayName": "niche",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "tone",
+              "displayName": "tone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "cred_google_sheets",
+          "name": "Google Sheets OAuth2"
+        }
+      }
+    },
+    {
+      "id": "node_14_reject_sheets",
+      "name": "Update Status: Rejected",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2380,
+        220
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Posts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "taskId": "={{ $json.taskId }}",
+            "status": "rejected"
+          },
+          "matchingColumns": [
+            "taskId"
+          ],
+          "schema": [
+            {
+              "id": "taskId",
+              "displayName": "taskId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "cred_google_sheets",
+          "name": "Google Sheets OAuth2"
+        }
+      }
+    },
+    {
+      "id": "node_15_notify_rejected",
+      "name": "Notify: Post Rejected",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2600,
+        220
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "❌ <b>Пост отклонён.</b>\\n\\nЧтобы создать новый пост, отправьте тему или команду:\\n<code>/post тема | ниша | аудитория | тональность | цель</code>",
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "cred_telegram_bot",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "id": "node_16_regenerate",
+      "name": "Regenerate New Variant",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2380,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LANGFLOW_FLOW_URL }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.LANGFLOW_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ output_type: 'chat', input_type: 'chat', input_value: $json.langflowPrompt + ' [Создай ДРУГОЙ, альтернативный вариант поста — не повторяй предыдущий текст]', session_id: $json.taskId + '-v2' }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      }
+    },
+    {
+      "id": "node_17_parse_new",
+      "name": "Parse New Variant",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2600,
+        420
+      ],
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst input = $('Route by Action').first().json;\n\nlet fullText = '';\ntry {\n  const out = response?.outputs?.[0]?.outputs?.[0];\n  fullText = out?.results?.message?.text\n    || out?.messages?.[0]?.message\n    || '';\n} catch (e) {\n  fullText = JSON.stringify(response);\n}\n\nif (!fullText) fullText = JSON.stringify(response);\n\nconst stripHeading = (s) => s.replace(/^#{1,4}\\s+.+\\n+/, '').replace(/^-{3,}\\s*\\n+/, '').replace(/^[\"'\\s]+|[\"'\\s]+$/g, '').trim();\n\nlet postText = fullText;\nlet imagePrompt = '';\n\nconst paragraphs = fullText.split(/\\n\\s*\\n/).map(p => p.trim()).filter(Boolean);\nlet hashtagIdx = -1;\nparagraphs.forEach((p, i) => {\n  if (/(#[^\\s#]+\\s*){3,}/.test(p) && p.length < 300) hashtagIdx = i;\n});\n\nif (hashtagIdx >= 0 && hashtagIdx < paragraphs.length - 1) {\n  postText = stripHeading(paragraphs.slice(0, hashtagIdx + 1).join('\\n\\n'));\n  imagePrompt = stripHeading(paragraphs.slice(hashtagIdx + 1).join('\\n\\n'));\n} else {\n  const sections = fullText.split(/\\n\\s*-{3,}\\s*\\n/);\n  if (sections.length >= 2) {\n    postText = stripHeading(sections[0]);\n    imagePrompt = stripHeading(sections[1]);\n  } else {\n    const postMatch = fullText.match(/📝\\s*ТЕКСТ ПОСТА[\\s:]*\\n([\\s\\S]+?)(?=🎨|$)/i);\n    const imageMatch = fullText.match(/🎨\\s*ПРОМПТ ДЛЯ ИЗОБРАЖЕНИЯ[\\s:]*\\n([\\s\\S]+?)$/i);\n    if (postMatch) postText = postMatch[1].trim();\n    if (imageMatch) imagePrompt = imageMatch[1].trim();\n\n    if (!postMatch) {\n      const imgIdx = fullText.search(/промпт[^\\n]{0,40}изображ/i);\n      if (imgIdx > 0) {\n        postText = stripHeading(fullText.substring(0, imgIdx));\n        imagePrompt = stripHeading(fullText.substring(imgIdx));\n      }\n    }\n  }\n}\n\nreturn [{\n  json: {\n    ...input,\n    postText,\n    imagePrompt,\n    fullResponse: fullText,\n    status: 'new_variant'\n  }\n}];"
+      }
+    },
+    {
+      "id": "node_18_update_new",
+      "name": "Update Draft: New Variant",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2820,
+        420
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Posts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "taskId": "={{ $json.taskId }}",
+            "postText": "={{ $json.postText }}",
+            "imagePrompt": "={{ $json.imagePrompt }}",
+            "status": "new_variant"
+          },
+          "matchingColumns": [
+            "taskId"
+          ],
+          "schema": [
+            {
+              "id": "taskId",
+              "displayName": "taskId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "postText",
+              "displayName": "postText",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "imagePrompt",
+              "displayName": "imagePrompt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "cred_google_sheets",
+          "name": "Google Sheets OAuth2"
+        }
+      }
+    },
+    {
+      "id": "node_19_send_new_preview",
+      "name": "Send New Preview",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        3040,
+        420
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ `🔁 <b>Новый вариант поста готов!</b>\\n\\n<b>📝 Текст поста:</b>\\n\\n${$json.postText}\\n\\n━━━━━━━━━━━━━━━━━━\\n<b>🎨 Промпт для изображения:</b>\\n<i>${$json.imagePrompt || 'Не сгенерирован'}</i>\\n\\n━━━━━━━━━━━━━━━━━━\\n<i>Чтобы одобрить этот вариант или продолжить редактирование, отправьте /approve ${$json.taskId} или запустите /post снова.</i>` }}",
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "cred_telegram_bot",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "id": "node_20_rework",
+      "name": "Notify: Rework Instructions",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2380,
+        580
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ `✏️ <b>Запрос на доработку принят.</b>\\n\\nЧтобы изменить тональность, отправьте команду с новой тональностью:\\n\\n<code>/post ${$json.topic} | ${$json.niche} | ${$json.audience} | НОВАЯ_ТОНАЛЬНОСТЬ | ${$json.goal}</code>\\n\\n<b>Доступные тональности:</b>\\n• Экспертный и серьёзный\\n• Вдохновляющий и мотивирующий\\n• Дружелюбный и разговорный\\n• Юмористический и лёгкий\\n• Образовательный и информативный\\n• Провокационный и вызывающий` }}",
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "cred_telegram_bot",
+          "name": "Telegram Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Input": {
+      "main": [
+        [
+          {
+            "node": "Call Langflow API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Langflow API": {
+      "main": [
+        [
+          {
+            "node": "Parse Langflow Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Langflow Response": {
+      "main": [
+        [
+          {
+            "node": "Save to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Build Approval URLs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Approval URLs": {
+      "main": [
+        [
+          {
+            "node": "Send Preview to Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Preview to Telegram": {
+      "main": [
+        [
+          {
+            "node": "Wait for Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for Approval": {
+      "main": [
+        [
+          {
+            "node": "Merge Resume Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Resume Data": {
+      "main": [
+        [
+          {
+            "node": "Route by Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Action": {
+      "main": [
+        [
+          {
+            "node": "Update Status: Approved",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Status: Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Regenerate New Variant",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify: Rework Instructions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Status: Approved": {
+      "main": [
+        [
+          {
+            "node": "Notify: Post Approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify: Post Approved": {
+      "main": [
+        [
+          {
+            "node": "Add to Content Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Status: Rejected": {
+      "main": [
+        [
+          {
+            "node": "Notify: Post Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Regenerate New Variant": {
+      "main": [
+        [
+          {
+            "node": "Parse New Variant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse New Variant": {
+      "main": [
+        [
+          {
+            "node": "Update Draft: New Variant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Draft: New Variant": {
+      "main": [
+        [
+          {
+            "node": "Send New Preview",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
